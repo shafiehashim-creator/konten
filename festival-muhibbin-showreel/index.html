@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<title>Festival Muhibbin — Showreel</title>
+<style>
+@font-face{font-family:Corm;src:url(fonts/cormorant.woff2) format('woff2');font-weight:300 700;font-display:block}
+@font-face{font-family:Tight;src:url(fonts/intertight.woff2) format('woff2');font-weight:100 900;font-display:block}
+html,body{margin:0;height:100%;background:#0b0b0b;overflow:hidden}
+canvas{display:block;position:absolute;inset:0;margin:auto;max-width:100vw;max-height:100vh;width:auto;height:auto;aspect-ratio:16/9}
+#hud{position:fixed;left:12px;bottom:10px;font:12px system-ui;color:#888}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<div id="hud">klik untuk main / jeda · ← → lompat</div>
+<script>
+/* Festival Muhibbin — showreel cut. 120 BPM, 164 beats = 82 s, 1920x1080 @ 60 fps.
+   Every frame is a pure function of time: seek(t). Scenes use local time. */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const mk = () => { const c = document.createElement('canvas'); c.width = 1920; c.height = 1080; return [c, c.getContext('2d')]; };
+const [oc, ox] = mk(), [mc, mx] = mk();
+const W = 1920, H = 1080, B = 0.5, FPS = 60;
+const C = { ink: '#0F241D', gold: '#D4A93C', paper: '#F4EFE4', creamM: 'rgba(244,239,228,.72)', inkM: 'rgba(15,36,29,.72)' };
+
+/* ---------- maths ---------- */
+const bt = b => b * B, cl = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x, lerp = (a, b, p) => a + (b - a) * p;
+const P = (t, b0, b1) => cl((t - bt(b0)) / (bt(b1) - bt(b0)));
+const eo = x => 1 - Math.pow(1 - x, 3), ei = x => x * x * x, eio = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const eo5 = x => 1 - Math.pow(1 - x, 5);
+function spring(tau, z = .5, w = 18) { if (tau <= 0) return 0; const wd = w * Math.sqrt(1 - z * z); return 1 - Math.exp(-z * w * tau) * (Math.cos(wd * tau) + (z * w / wd) * Math.sin(wd * tau)); }
+const S = (t, b0, z = .5, w = 18) => spring(t - bt(b0), z, w);
+const bump = (t, b0, d = .5) => Math.sin(Math.PI * P(t, b0, b0 + d));
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+
+/* ---------- drawing ---------- */
+function font(w, s, f = 'Tight', c = ctx) { c.font = `${w} ${s}px ${f}`; }
+function text(str, x, y, o = {}, c = ctx) {
+  c.save(); c.globalAlpha *= (o.alpha ?? 1); font(o.weight ?? 800, o.size ?? 40, o.fam ?? 'Tight', c);
+  c.fillStyle = o.color ?? C.ink; c.textAlign = o.align ?? 'left'; c.textBaseline = o.base ?? 'alphabetic';
+  c.letterSpacing = (o.track ?? 0) + 'px';
+  c.fillText(str, x + ((o.align === 'center' && o.track) ? o.track / 2 : 0), y); c.restore();
+}
+function tw(str, w, s, f = 'Tight', track = 0) { font(w, s, f); ctx.letterSpacing = track + 'px'; const v = ctx.measureText(str).width; ctx.letterSpacing = '0px'; return v; }
+function reveal(str, x, y, o, pin, pout = 0) {
+  if (pin <= 0 || pout >= 1) return; const s = o.size ?? 40;
+  ctx.save(); ctx.beginPath(); ctx.rect(0, y - s * 1.05, W, s * 1.4); ctx.clip();
+  text(str, x, y + (1 - eo5(pin)) * s * 1.2 - ei(pout) * s * 1.2, o); ctx.restore();
+}
+const rv = (t, s, x, y, o, bi, bo = null, d = .5) => reveal(s, x, y, o, P(t, bi, bi + d), bo == null ? 0 : P(t, bo, bo + .4));
+function bg(c) { ctx.fillStyle = c; ctx.fillRect(-10, -10, W + 20, H + 20); }
+function starPath(x, y, r, rot, c = ctx) {
+  c.beginPath();
+  for (const o of [0, Math.PI / 4]) {
+    for (let i = 0; i < 4; i++) { const a = rot + o + i * Math.PI / 2, px = x + r * Math.cos(a), py = y + r * Math.sin(a); i ? c.lineTo(px, py) : c.moveTo(px, py); }
+    c.closePath();
+  }
+}
+function disc(x, y, r, col) { if (r <= 0) return; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = col; ctx.fill(); }
+/* slam: big word that punches in from scale k0 with smear copies */
+function slam(t, str, x, y, b0, o, k0 = 1.7) {
+  const s = S(t, b0, .5, 22); if (s <= 0) return;
+  for (let g = 3; g >= 0; g--) {
+    const sg = g ? S(t - g * .016, b0, .5, 22) : s; const k = lerp(k0, 1, sg);
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k); text(str, 0, 0, { ...o, alpha: (g ? .12 / g : 1) * cl(s * 3) }); ctx.restore();
+  }
+}
+function streaks(v, seed, col = C.gold) {
+  const sp = cl(Math.abs(v) / 9000); if (sp < .02) return;
+  ctx.save(); ctx.globalAlpha = sp * .9; ctx.fillStyle = col;
+  for (let i = 0; i < 26; i++) {
+    const y = hash(i + seed) * H, len = 200 + hash(i + 50) * 900 * sp;
+    const x = ((hash(i + 99) * 2400 - (seed * 37 + v * .02 * (1 + hash(i + 7)))) % 2400 + 2400) % 2400 - 240;
+    ctx.fillRect(x, y, len, 3 + hash(i + 3) * 6);
+  }
+  ctx.restore();
+}
+
+/* =====================================================================
+   SCENES (local time t from 0; local beats)
+   ===================================================================== */
+
+/* ---- 1 · OPEN: slash, star tunnel, MUHIBBIN, panels, kicker (16 beats) ---- */
+const TUN = [C.gold, C.ink, C.paper];
+const WORD = 'MUHIBBIN'; const WL = {};
+function wordLayout() {
+  font(900, 300); ctx.letterSpacing = '-8px';
+  WL.w = ctx.measureText(WORD).width; WL.x0 = 960 - WL.w / 2; WL.y = 650;
+  WL.pos = [...WORD].map((c, i) => WL.x0 + ctx.measureText(WORD.slice(0, i)).width);
+  ctx.letterSpacing = '0px';
+}
+function letterAt(t, i) { const s = S(t, 4 + i * .22, .42, 26); return { x: WL.pos[i], y: WL.y + (1 - s) * (i % 2 ? -1000 : 1000), s }; }
+function drawWord(c, t, col) {
+  font(900, 300, 'Tight', c); c.letterSpacing = '0px'; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillStyle = col;
+  [...WORD].forEach((ch, i) => {
+    const l = letterAt(t, i); if (l.s <= 0) return;
+    for (let g = 3; g >= 1; g--) { const p = letterAt(t - g * .014, i); c.globalAlpha = .14 / g; c.fillText(ch, p.x, p.y); }
+    c.globalAlpha = 1; c.fillText(ch, l.x, l.y);
+  });
+  c.globalAlpha = 1;
+}
+const PAN = [['ALLAH & RASUL', C.gold], ['ILMU', C.paper], ['RUMAH ALLAH', C.gold]];
+const KICK = [
+  ['KERTAS CADANGAN', C.ink, C.gold, 150], ['FESTIVAL MUHIBBIN', C.gold, C.ink, 160], ['SEMPENA PEMBUKAAN', C.paper, C.ink, 150],
+  ['MASJID KOTASAS', C.ink, C.paper, 190], ['KUANTAN', C.gold, C.ink, 240], ['PAHANG DARUL MAKMUR', C.paper, C.ink, 140]
+];
+function sOpen(t, b) {
+  if (b < 4) {
+    bg(C.ink);
+    const phase = 7.2 * ei(P(t, 1.8, 4)), Z = Math.pow(1.62, phase);
+    for (let k = 0; k < 22; k++) {
+      const pop = k === 0 ? S(t, .75, .42, 16) : S(t, 1.15 + k * .07, .5, 20); if (pop <= 0) continue;
+      const r = 240 * Z * Math.pow(.62, k) * pop; if (r < 1.5 || r > 6000) continue;
+      const rot = (k === 0 ? (1 - pop) * Math.PI / 2 : 0) + k * .26 + (t - .375) * (k % 2 ? .9 : -.6) + phase * .35 * (k % 2 ? 1 : -1);
+      starPath(960, 540, r, rot); ctx.fillStyle = TUN[k % 3]; ctx.fill();
+    }
+    const sp = eo5(P(t, 0, .3)), sf = P(t, .8, 1.5);
+    if (sf < 1 && sp > 0) {
+      ctx.save(); ctx.globalAlpha = 1 - sf; ctx.strokeStyle = C.gold; ctx.lineCap = 'round'; ctx.lineWidth = lerp(22, 2, eo(sf));
+      ctx.beginPath(); ctx.moveTo(-100, 1180); ctx.lineTo(lerp(-100, 2020, sp), lerp(1180, -100, sp)); ctx.stroke(); ctx.restore();
+    }
+    const f = ei(P(t, 3.45, 4)); if (f > 0) { starPath(960, 540, 2400 * f, phase * .5); ctx.fillStyle = C.paper; ctx.fill(); }
+    return;
+  }
+  if (b < 6) {
+    bg(C.paper); drawWord(ctx, t, C.ink);
+    const s = S(t, 5.75, .5, 22); if (s > 0) { ctx.fillStyle = C.gold; ctx.fillRect(WL.x0, WL.y + 40, WL.w * s, 26); }
+    return;
+  }
+  if (b < 9.2) {
+    bg(C.ink);
+    // word as a window onto a moving star lattice
+    mx.setTransform(1, 0, 0, 1, 0, 0); mx.clearRect(0, 0, W, H); drawWord(mx, t, '#000');
+    ox.setTransform(1, 0, 0, 1, 0, 0); ox.globalCompositeOperation = 'source-over'; ox.clearRect(0, 0, W, H);
+    ox.fillStyle = C.gold; ox.fillRect(0, 0, W, H); ox.strokeStyle = C.ink; ox.lineWidth = 5;
+    const scroll = (t - bt(6)) * 260;
+    for (let gy = -1; gy < 8; gy++) for (let gx = -1; gx < 14; gx++) { starPath(gx * 150 + (scroll % 150), gy * 150 + 75, 52, t * 1.4 + (gx + gy) * .3, ox); ox.stroke(); }
+    ox.globalCompositeOperation = 'destination-in'; ox.drawImage(mc, 0, 0); ox.globalCompositeOperation = 'source-over';
+    const pulse = 1 + .05 * (1 - S(t, 6, .4, 22));
+    const split = ei(P(t, 6.9, 7.55)), gap = eo(P(t, 6.9, 7.35)), cy = WL.y - 110;
+    if (gap > 0) {
+      const h = 230 * gap; ctx.save(); ctx.beginPath(); ctx.rect(0, cy - h / 2, W, h); ctx.clip();
+      const sc = lerp(1.25, 1, eo(P(t, 6.9, 7.6))); ctx.translate(960, cy); ctx.scale(sc, sc);
+      text('mereka yang mencintai.', 0, 36, { size: 130, weight: 700, fam: 'Corm', color: C.paper, align: 'center' }); ctx.restore();
+    }
+    for (const [y0, y1, dir] of [[0, cy, -1], [cy, H, 1]]) {
+      ctx.save(); ctx.beginPath(); ctx.rect(0, y0, W, y1 - y0); ctx.clip();
+      ctx.translate(960 + dir * 2400 * split, 540 + dir * 115 * gap); ctx.scale(pulse, pulse); ctx.translate(-960, -540);
+      ctx.drawImage(oc, 0, 0); ctx.restore();
+    }
+  } else if (b < 10) bg(C.ink);
+  if (b >= 8 && b < 10.2) {
+    rv(t, 'MENCINTAI', 960, 120, { size: 30, weight: 800, track: 14, color: C.gold, align: 'center' }, 7.6, 9.3);
+    PAN.forEach(([w, col], k) => {
+      const s = S(t, 8 + k * .33, .55, 20); if (s <= 0) return;
+      const ex = ei(P(t, 9.45 + k * .08, 9.95 + k * .08));
+      ctx.save(); ctx.translate(k * 640, -1100 * (1 - s) + (k % 2 ? 1 : -1) * 1100 * ex);
+      ctx.fillStyle = col; ctx.fillRect(0, 0, 641, H); ctx.translate(320, 540); ctx.rotate(-Math.PI / 2);
+      text(w, 0, 0, { size: w.length > 6 ? 118 : 200, weight: 900, color: C.ink, align: 'center', base: 'middle', track: -3 });
+      text('0' + (k + 1), 470, -230, { size: 30, weight: 800, color: C.ink, align: 'center', base: 'middle' });
+      ctx.restore();
+    });
+    return;
+  }
+  if (b >= 10) {
+    const k = Math.min(5, Math.floor(b - 10)), [w, bgc, fg, sz] = KICK[k];
+    bg(bgc);
+    // star sweeping behind each word, connected beat to beat
+    starPath(960 + (k % 2 ? 1 : -1) * 520, 540, 420 + 40 * bump(t, 10 + k, .5), t * .9 + k, ctx);
+    ctx.strokeStyle = fg; ctx.globalAlpha = .14; ctx.lineWidth = 6; ctx.stroke(); ctx.globalAlpha = 1;
+    slam(t, w, 960, 540 + sz * .36, 10 + k, { size: sz, weight: 900, color: fg, align: 'center', track: -4 });
+    text(`0${k + 1} / 06`, 960, 960, { size: 26, weight: 800, track: 10, color: fg, align: 'center', alpha: .7 });
+  }
+}
+
+/* ---- 2 · MOSQUE (8 beats) ---- */
+const MX = 120;
+const MOSQ = (() => {
+  const A = [];
+  A.push([[700 + MX, 820], [1800 + MX, 820]]);
+  A.push([[960 + MX, 820], [960 + MX, 600], [1540 + MX, 600], [1540 + MX, 820]]);
+  const dome = []; for (let i = 0; i <= 40; i++) { const a = Math.PI + Math.PI * i / 40; dome.push([1250 + MX + 200 * Math.cos(a), 600 + 200 * Math.sin(a)]); } A.push(dome);
+  A.push([[1250 + MX, 400], [1250 + MX, 330]]);
+  for (const x of [820, 1620]) A.push([[x + MX, 820], [x + MX, 380], [x + 30 + MX, 315], [x + 60 + MX, 380], [x + 60 + MX, 820]]);
+  for (const x of [1020, 1210, 1400]) { const a = [[x + MX, 820], [x + MX, 730]]; for (let i = 0; i <= 16; i++) { const g = Math.PI + Math.PI * i / 16; a.push([x + 40 + MX + 40 * Math.cos(g), 730 + 40 * Math.sin(g)]); } a.push([x + 80 + MX, 820]); A.push(a); }
+  const lens = A.map(pl => pl.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - pl[i][0], p[1] - pl[i][1]), 0));
+  return { A, total: lens.reduce((a, b) => a + b, 0) };
+})();
+function sMosque(t, b) {
+  bg(C.paper);
+  const df = S(t, 2.2, .5, 16);
+  if (df > 0) { ctx.save(); ctx.translate(1250 + MX, 600); ctx.scale(1, df); ctx.beginPath(); ctx.arc(0, 0, 200, Math.PI, 0); ctx.closePath(); ctx.fillStyle = C.gold; ctx.fill(); ctx.restore(); }
+  let left = MOSQ.total * eio(P(t, 0, 2.2));
+  ctx.save(); ctx.strokeStyle = C.ink; ctx.lineWidth = 10; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  MOSQ.A.forEach(pl => {
+    if (left <= 0) return; ctx.beginPath(); ctx.moveTo(pl[0][0], pl[0][1]);
+    for (let i = 1; i < pl.length && left > 0; i++) { const [x0, y0] = pl[i - 1], [x1, y1] = pl[i], l = Math.hypot(x1 - x0, y1 - y0), f = Math.min(1, left / l); ctx.lineTo(lerp(x0, x1, f), lerp(y0, y1, f)); left -= l; }
+    ctx.stroke();
+  });
+  ctx.restore();
+  disc(1250 + MX, 318, 14 * S(t, 2.5, .4, 20), C.gold);
+  rv(t, 'LATAR BELAKANG', 140, 250, { size: 28, weight: 800, track: 12, color: C.gold }, .2);
+  rv(t, 'MASJID', 140, 410, { size: 150, weight: 900, track: -4 }, .4);
+  rv(t, 'KOTASAS', 140, 555, { size: 150, weight: 900, track: -4 }, .65);
+  const tags = ['10 KM DARI BANDAR KUANTAN', 'PUSAT PENTADBIRAN BAHARU PAHANG', 'STESEN UTAMA ECRL'];
+  tags.forEach((s, k) => {
+    const q = S(t, 3 + k * .5, .55, 20); if (q <= 0) return;
+    const w = tw(s, 800, 26, 'Tight', 4) + 56;
+    ctx.save(); ctx.translate(140 + (1 - q) * -400, 640 + k * 76); ctx.globalAlpha = cl(q * 2);
+    ctx.beginPath(); ctx.roundRect(0, 0, w, 58, 29); ctx.fillStyle = k === 1 ? C.gold : C.ink; ctx.fill();
+    text(s, 28, 39, { size: 26, weight: 800, track: 4, color: k === 1 ? C.ink : C.paper }); ctx.restore();
+  });
+  const f = ei(P(t, 7.3, 8)); if (f > 0) disc(1250 + MX, 600, 2600 * f, C.ink);
+}
+
+/* ---- 3 · THREE REASONS (12 beats) ---- */
+const REAS = [
+  { h: ['MERCU TANDA', 'BAHARU PAHANG'], s: ['Pembukaan masjid ialah detik bersejarah', 'yang wajar diisi dengan bermakna.'], bg: C.ink, fg: C.paper, ac: C.gold },
+  { h: ['MASJID SEBAGAI', 'PUSAT ILMU'], s: ['Mengisi hari-hari pertama masjid dengan', 'majlis ilmu, bukan sekadar sambutan.'], bg: C.gold, fg: C.ink, ac: C.paper },
+  { h: ['WARISAN', 'TURATH & JAWI'], s: ['Akar keilmuan Islam Nusantara, didekatkan', 'semula kepada generasi muda.'], bg: C.paper, fg: C.ink, ac: C.gold }
+];
+function sReasons(t, b) {
+  const k = Math.min(2, Math.floor(b / 4)), R = REAS[k], L = k * 4;
+  bg(R.bg);
+  // next colour wipes in from the right before the cut
+  if (k < 2) { const w = ei(P(t, L + 3.55, L + 4)); if (w > 0) { ctx.fillStyle = REAS[k + 1].bg; ctx.fillRect(W * (1 - w), 0, W * w + 10, H); } }
+  const out = L + 3.3;
+  // giant numeral
+  const s = S(t, L, .5, 16), o = ei(P(t, out, out + .4));
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, 760, H); ctx.clip();
+  text(String(k + 1), 120, 860 + (1 - s) * 700 - o * 900, { size: 760, weight: 900, color: R.ac, track: -20 });
+  ctx.restore();
+  rv(t, `KENAPA FESTIVAL INI  ·  0${k + 1}`, 820, 330, { size: 26, weight: 800, track: 10, color: R.ac === C.paper ? C.ink : C.gold }, L + .2, out);
+  R.h.forEach((l, i) => rv(t, l, 820, 470 + i * 112, { size: 104, weight: 900, track: -3, color: R.fg }, L + .3 + i * .15, out + i * .05));
+  R.s.forEach((l, i) => rv(t, l, 820, 680 + i * 52, { size: 36, weight: 500, color: R.fg, alpha: .82 }, L + .8 + i * .1, out + .1));
+}
+
+/* ---- 4 · QUOTE (4 beats) ---- */
+function wordsIn(t, lines, y0, lh, o, b0, step) {
+  let n = 0;
+  lines.forEach((ln, li) => {
+    const words = ln.split(' '); const full = tw(ln, o.weight, o.size, o.fam);
+    let x = 960 - full / 2;
+    words.forEach(w => {
+      const q = S(t, b0 + n * step, .6, 18); n++;
+      if (q > 0) text(w, x, y0 + li * lh + (1 - q) * 50, { ...o, alpha: cl(q * 1.5) });
+      x += tw(w + ' ', o.weight, o.size, o.fam);
+    });
+  });
+}
+function sQuote(t, b) {
+  bg(C.ink);
+  const s = S(t, 0, .45, 14);
+  starPath(960, 330, 70 * s, t * 1.2); ctx.fillStyle = C.gold; ctx.fill();
+  wordsIn(t, ['Sejak zaman Rasulullah s.a.w.,', 'masjid ialah madrasah ummah.'], 560, 120, { size: 104, weight: 700, fam: 'Corm', color: C.paper }, .3, .16);
+  const o = P(t, 3.5, 4);
+  if (o > 0) { ctx.fillStyle = C.ink; ctx.fillRect(0, H * (1 - ei(o)), W, H); }
+}
+
+/* ---- 5 · FOUR OBJECTIVES (12 beats) ---- */
+const OBJ = [['MAKMURKAN MASJID', 'DENGAN MAJLIS ILMU'], ['MARTABATKAN TURATH', '& TULISAN JAWI'], ['SEMAI CINTA SOLAT', 'DALAM KANAK-KANAK'], ['KUKUHKAN FARDHU AIN', 'SEBELUM RAMADAN']];
+function sObj(t, b) {
+  bg(C.ink);
+  rv(t, 'EMPAT OBJEKTIF', 160, 200, { size: 30, weight: 800, track: 12, color: C.gold }, .1, 11.2);
+  OBJ.forEach((ln, k) => {
+    const x = 160 + (k % 2) * 820, y = 260 + Math.floor(k / 2) * 330, w = 780, h = 300;
+    const a = S(t, .4 + k * .25, .55, 18), shr = eio(P(t, 11.1 + k * .1, 11.6 + k * .1));
+    const sc = a * (1 - shr); if (sc <= .002) return;
+    const th = Math.PI * eio(P(t, 2 + k, 2.6 + k)), fx = Math.abs(Math.cos(th)), front = th < Math.PI / 2;
+    ctx.save(); ctx.translate(x + w / 2, y + h / 2); ctx.scale(fx * sc, sc);
+    ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, 26); ctx.fillStyle = front ? C.gold : C.paper; ctx.fill();
+    if (front) { starPath(0, 0, 70, t * 1.5 + k); ctx.strokeStyle = C.ink; ctx.lineWidth = 6; ctx.stroke(); text('0' + (k + 1), 0, 120, { size: 30, weight: 800, align: 'center', track: 8 }); }
+    else {
+      text('0' + (k + 1), -w / 2 + 50, -h / 2 + 100, { size: 72, weight: 900, color: C.gold });
+      ln.forEach((l, i) => text(l, -w / 2 + 50, 30 + i * 60, { size: 48, weight: 900, track: -1 }));
+    }
+    ctx.restore();
+  });
+}
+
+/* ---- 6 · DATE + three days (12 beats) ---- */
+const DAYS = [
+  ['KHAMIS MALAM', '4 FEB', ['Bacaan Yasin & doa selamat', 'Perasmian masjid', 'Pratonton pameran']],
+  ['JUMAAT', '5 FEB', ['Daurah: Tauhid & Feqah', 'Lawatan 6 sekolah', 'Zon Cerita & bual penulis']],
+  ['SABTU', '6 FEB', ['Daurah: Tasawuf', 'Kem Solat Cilik', 'Mewarna & majlis khatam']]
+];
+function sDate(t, b) {
+  bg(C.ink);
+  const wx = -2400 * ei(P(t, 11.4, 12));
+  ctx.save(); ctx.translate(wx, 0); sDateInner(t, b); ctx.restore();
+  streaks(-2400 * 60 * (ei(P(t, 11.4, 12)) - ei(P(t - 1 / 60, 11.4, 12))), 9);
+}
+function sDateInner(t, b) {
+  if (b >= 2.3) {
+    bg(C.paper);
+    const s = S(t, 2.5, .5, 14), o = P(t, 4, 4.5);
+    ctx.save(); ctx.translate(960, 540); const sc = lerp(1.25, 1, s); ctx.scale(sc, sc); ctx.translate(-960, -540);
+    ctx.globalAlpha = 1 - o;
+    text('3 HARI  ·  KHAMIS MALAM — SABTU', 960, 330 - o * 120, { size: 36, weight: 800, track: 12, color: C.ink, align: 'center' });
+    text('4–6 FEB', 960, 590 - o * 160, { size: 250, weight: 900, track: -6, color: C.ink, align: 'center' });
+    text('2027', 960, 800 - o * 200, { size: 250, weight: 900, track: -6, color: C.gold, align: 'center' });
+    ctx.restore();
+    rv(t, '4–6 FEB 2027', 160, 250, { size: 90, weight: 900, track: -3 }, 4.4);
+    rv(t, 'JADUAL PELAKSANAAN', 160, 140, { size: 28, weight: 800, track: 12, color: C.gold }, 4.3);
+    DAYS.forEach(([d, dt, items], k) => {
+      const x = 160 + k * 560, L = 5 + k * .8;
+      const l = eo5(P(t, L, L + .6));
+      ctx.fillStyle = C.gold; ctx.fillRect(x, 360, 6, 520 * l);
+      rv(t, d, x + 36, 430, { size: 54, weight: 900, track: -1 }, L + .1);
+      rv(t, dt, x + 36, 480, { size: 28, weight: 800, track: 8, color: C.gold }, L + .2);
+      items.forEach((it, i) => rv(t, it, x + 36, 580 + i * 70, { size: 34, weight: 600, color: C.inkM }, L + .4 + i * .2));
+    });
+  }
+  const cs = 160;
+  for (let gy = 0; gy < 7; gy++) for (let gx = 0; gx < 12; gx++) {
+    const cx = gx * cs + cs / 2, cy = gy * cs + cs / 2 - 20;
+    const d = Math.hypot(cx - 960, cy - 540) / 1100 * 1.2;
+    const a = S(t, d * .6, .6, 20), shr = eio(P(t, 2.3 + d, 2.9 + d));
+    const sc = a * (1 - shr); if (sc <= .002) continue;
+    const th = Math.PI * eio(P(t, 1 + d * .8, 1.6 + d * .8)), fx = Math.abs(Math.cos(th)), front = th < Math.PI / 2;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(fx * sc, sc);
+    ctx.fillStyle = front ? C.ink : C.gold; ctx.fillRect(-cs / 2 - 1, -cs / 2 - 1, cs + 2, cs + 2);
+    starPath(0, 0, 50, t * 1.2 + d * 3); ctx.strokeStyle = front ? C.gold : C.ink; ctx.lineWidth = 4; ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/* ---- 7 · FOUR PROGRAMMES, whip-panned (48 beats) ---- */
+const CARDS = [
+  { t: ['KHAZANAH', 'TURATH & JAWI'], chips: ['Zon 1 · Manuskrip & kitab lama', 'Zon 2 · Perjalanan tulisan Jawi', 'Zon 3 · Ulama & turath Pahang', 'Zon 4 · Jawi interaktif & demo khat'], m: '8,000 PENGUNJUNG  ·  6 LAWATAN SEKOLAH', bg: C.ink, fg: C.paper, ac: C.gold, shape: 0 },
+  { t: ['PAMERAN BUKU', 'ISLAM & TURATH'], chips: ['Galeri Ihya’ Turath', 'Rak keluarga & kanak-kanak', '500 Baucar Ilmu × RM30', '4 sesi Bual Bersama Penulis'], m: 'JUMAAT & SABTU  ·  9 PG – 10 MLM', bg: C.gold, fg: C.ink, ac: C.ink, shape: 1 },
+  { t: ['PROGRAM', 'BERSAMA ASUH'], chips: ['Kem Solat Cilik · 200 peserta', 'Mewarna “Masjidku” · 500 peserta', 'Zon Cerita ASUH', 'Lawatan sekolah bersama PPD Kuantan'], m: 'FASILITATOR 1:10  ·  INSURANS SETIAP PESERTA', bg: C.paper, fg: C.ink, ac: C.gold, shape: 2 },
+  { t: ['DAURAH KITAB', 'NUR AL-FAHMI'], chips: ['Sesi 1 · Tauhid', 'Sesi 2 · Feqah', 'Sesi 3 · Tasawuf', 'Bersama Ustaz Muhadir Haji Joll'], m: '300 PESERTA  ·  PERCUMA  ·  SIJIL DISEDIAKAN', bg: C.ink, fg: C.paper, ac: C.gold, shape: 3 }
+];
+const pcam = t => 1920 * (S(t, 11.8, .75, 16) + S(t, 23.8, .75, 16) + S(t, 35.8, .75, 16)) - 1920 * (1 - S(t, 0, .75, 16)) + 1920 * ei(P(t, 47.4, 48));
+function iconShape(sh, x, y, s, rot, col) {
+  if (sh === 3) { starPath(x, y, 240 * s, rot); ctx.fillStyle = col; ctx.fill(); return; }
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = col; ctx.beginPath();
+  if (sh === 0) ctx.arc(0, 0, 200 * s, 0, 7);
+  else if (sh === 1) ctx.roundRect(-180 * s, -180 * s, 360 * s, 360 * s, 50 * s);
+  else ctx.roundRect(-240 * s, -125 * s, 480 * s, 250 * s, 125 * s);
+  ctx.fill(); ctx.restore();
+}
+function sProg(t, b) {
+  const c = pcam(t), v = (c - pcam(t - 1 / 60)) * 60;
+  bg(C.ink);
+  CARDS.forEach((cd, k) => {
+    const sx = k * 1920 - c; if (sx <= -1920 || sx >= 1920) return;
+    const L = k * 12;
+    ctx.save(); ctx.translate(sx, 0);
+    ctx.fillStyle = cd.bg; ctx.fillRect(-1, 0, 1922, H);
+    const s = S(t, L + .1, .45, 16), pul = [2, 3, 4, 5].reduce((a, q) => a + .08 * bump(t, L + q, .4), 0);
+    iconShape(cd.shape, 1500, 540, s * (1 + pul), (t - bt(L)) * .5 + (1 - s) * 1.2 + (cd.shape === 1 ? Math.PI / 4 * S(t, L + 6, .45, 14) : 0), cd.ac);
+    text('0' + (k + 1), 1500, 548, { size: 110, weight: 900, color: cd.bg, align: 'center', base: 'middle', alpha: cl(s) });
+    const tc = cd.ac === C.ink ? C.ink : C.gold;
+    rv(t, `PROGRAM 0${k + 1} / 04`, 160, 200, { size: 28, weight: 800, track: 10, color: tc }, L + .3);
+    cd.t.forEach((ln, i) => { const q = S(t, L + .2 + i * .12, .6, 18); text(ln, 160 + (1 - q) * 600, 320 + i * 120, { size: 112, weight: 900, color: cd.fg, track: -3, alpha: cl(q * 1.5) }); });
+    cd.chips.forEach((ch, i) => {
+      const q = S(t, L + 2 + i, .55, 20); if (q <= 0) return;
+      const w = tw(ch, 700, 32) + 64;
+      ctx.save(); ctx.translate(160 - (1 - q) * 500, 505 + i * 92); ctx.globalAlpha = cl(q * 2);
+      ctx.beginPath(); ctx.roundRect(0, 0, w, 74, 37);
+      const chipBg = cd.bg === C.gold ? C.ink : (cd.bg === C.paper ? C.ink : C.gold), chipFg = cd.bg === C.ink ? C.ink : C.paper;
+      ctx.fillStyle = chipBg; ctx.fill(); text(ch, 32, 49, { size: 32, weight: 700, color: chipFg }); ctx.restore();
+    });
+    rv(t, cd.m, 160, 930, { size: 28, weight: 800, track: 8, color: tc }, L + 6.5);
+    ctx.restore();
+  });
+  streaks(v, 3);
+}
+
+/* ---- 8 · ODOMETER (8 beats) ---- */
+function sOdo(t, b) {
+  bg(C.ink);
+  const xin = 2200 * (1 - S(t, 0, .75, 16));
+  ctx.save(); ctx.translate(xin, 0);
+  font(900, 330); ctx.letterSpacing = '0px';
+  const dw = ctx.measureText('0').width, cw = ctx.measureText(',').width;
+  const slots = ['1', '0', ',', '0', '0', '0'];
+  let x = 960 - slots.reduce((s, c) => s + (c === ',' ? cw : dw), 0) / 2; const y = 640, Hd = 340;
+  ctx.save(); ctx.beginPath(); ctx.rect(0, y - 260, W, 330); ctx.clip();
+  let k = 0;
+  for (const c of slots) {
+    if (c === ',') { const s = S(t, .6, .5, 20); text(',', x, y + (1 - s) * 200, { size: 330, weight: 900, color: C.gold }); x += cw; continue; }
+    const R = (+c + 10 * (2 + k % 2)) * S(t, k * .12, .5, 10), base = Math.floor(R), fr = R - base;
+    font(900, 330); ctx.fillStyle = C.gold; ctx.textAlign = 'center';
+    ctx.fillText(String(((base % 10) + 10) % 10), x + dw / 2, y - fr * Hd);
+    ctx.fillText(String((((base + 1) % 10) + 10) % 10), x + dw / 2, y + (1 - fr) * Hd);
+    x += dw; k++;
+  }
+  ctx.restore();
+  rv(t, 'SASARAN PENGUNJUNG', 960, 300, { size: 34, weight: 800, track: 14, color: C.paper, align: 'center' }, .4);
+  rv(t, 'SEPANJANG 3 HARI FESTIVAL', 960, 760, { size: 34, weight: 800, track: 14, color: C.creamM, align: 'center' }, 1);
+  [['3', 'HARI'], ['4', 'PROGRAM'], ['49', 'TENAGA KERJA']].forEach(([n, l], i) => {
+    const s = S(t, 2.5 + i * .5, .5, 20); if (s <= 0) return;
+    ctx.save(); ctx.translate(560 + i * 400, 930 + (1 - s) * 220);
+    text(n, 0, 0, { size: 90, weight: 900, color: C.gold, align: 'center' });
+    text(l, 0, 50, { size: 26, weight: 800, track: 8, color: C.paper, align: 'center' }); ctx.restore();
+  });
+  ctx.restore();
+}
+
+/* ---- 9 · IMPACT NUMBERS (12 beats) ---- */
+const IMP = [
+  ['300', 'peserta menamatkan daurah', C.gold, C.ink], ['200', 'kanak-kanak di Kem Solat Cilik', C.paper, C.ink],
+  ['500', 'peserta mewarna “Masjidku”', C.ink, C.gold], ['500', 'pelajar & asnaf terima Baucar Ilmu', C.gold, C.ink],
+  ['6', 'sekolah · kira-kira 600 pelajar', C.paper, C.ink], ['30', 'hari: laporan & penyata kewangan', C.ink, C.gold]
+];
+function sImpact(t, b) {
+  const k = Math.min(5, Math.floor(b / 2)), [n, l, bgc, fg] = IMP[k], L = k * 2;
+  bg(bgc);
+  starPath(1500, 540, 380 + 30 * bump(t, L, .5), t * .6 + k * .4); ctx.strokeStyle = fg; ctx.globalAlpha = .18; ctx.lineWidth = 8; ctx.stroke(); ctx.globalAlpha = 1;
+  starPath(1500, 540, 120 * S(t, L + .2, .45, 18), -t * 1.2); ctx.fillStyle = bgc === C.gold ? C.ink : C.gold; ctx.fill();
+  text('SASARAN IMPAK', 160, 200, { size: 28, weight: 800, track: 12, color: fg, alpha: .8 });
+  text(`0${k + 1} / 06`, 160, 960, { size: 26, weight: 800, track: 10, color: fg, alpha: .7 });
+  slam(t, n, 160, 660, L, { size: 400, weight: 900, color: fg === C.gold ? C.gold : fg, track: -14 }, 1.4);
+  rv(t, l, 160, 780, { size: 56, weight: 700, color: bgc === C.ink ? C.paper : C.ink }, L + .25, L + 1.65, .4);
+}
+
+/* ---- 10 · AFTER THE FESTIVAL (8 beats) ---- */
+const AFT = [['DAURAH BULANAN', 'Fardhu Ain diteruskan sebulan sekali'], ['SUDUT BUKU & TURATH', 'Khazanah ilmu sentiasa dekat dengan jemaah'], ['PROGRAM KELUARGA', 'Masjid jadi tempat keluarga berkumpul']];
+function sAfter(t, b) {
+  bg(C.ink);
+  rv(t, 'SELEPAS FESTIVAL', 160, 200, { size: 28, weight: 800, track: 12, color: C.gold }, .1, 7.2);
+  rv(t, 'Manfaat yang berterusan.', 160, 300, { size: 86, weight: 700, fam: 'Corm', color: C.paper }, .3, 7.2);
+  AFT.forEach(([h, s], k) => {
+    const y = 380 + k * 175, wi = eo5(P(t, 1.2 + k * .6, 1.9 + k * .6)), wo = ei(P(t, 7.1 + k * .1, 7.6 + k * .1));
+    if (wi <= 0 || wo >= 1) return;
+    const x0 = W * wo, x1 = W * wi;
+    ctx.save(); ctx.beginPath(); ctx.rect(x0, y, x1 - x0, 150); ctx.clip();
+    ctx.fillStyle = k === 1 ? C.paper : C.gold; ctx.fillRect(0, y, W, 150);
+    text('0' + (k + 1), 160, y + 98, { size: 56, weight: 900, color: C.ink, alpha: .35 });
+    text(h, 280, y + 98, { size: 64, weight: 900, color: C.ink, track: -1 });
+    text(s, 1760, y + 92, { size: 32, weight: 600, color: C.ink, align: 'right' });
+    ctx.restore();
+  });
+}
+
+/* ---- 11 · AYAT (10 beats) ---- */
+function sAyat(t, b) {
+  bg(C.ink);
+  for (let k = 0; k < 4; k++) { starPath(960, 540, 300 + k * 260, t * (k % 2 ? .12 : -.1) + k * .3); ctx.strokeStyle = C.gold; ctx.globalAlpha = .1 * cl(P(t, k * .3, k * .3 + 1)); ctx.lineWidth = 3; ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  const o = P(t, 9.2, 10);
+  ctx.save(); ctx.globalAlpha = 1 - o;
+  wordsIn(t, ['“Sesungguhnya yang memakmurkan masjid-masjid Allah', 'hanyalah orang yang beriman kepada Allah', 'dan Hari Akhirat…”'], 420, 110, { size: 80, weight: 700, fam: 'Corm', color: C.paper }, .4, .17);
+  rv(t, 'SURAH AT-TAUBAH, 9:18', 960, 800, { size: 28, weight: 800, track: 12, color: C.gold, align: 'center' }, 4.2);
+  ctx.restore();
+}
+
+/* ---- 12 · LOCKUP (14 beats) ---- */
+function sLock(t, b) {
+  bg(C.ink);
+  const s = S(t, 0, .45, 14), s2 = S(t, 2, .4, 18), ring = eo5(P(t, 0, 1.2));
+  ctx.save(); ctx.strokeStyle = C.gold; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(960, 300, 170, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ring); ctx.stroke(); ctx.restore();
+  starPath(960, 300, 120 * s, (1 - s) * Math.PI + (Math.PI / 4) * s2 + t * .05); ctx.fillStyle = C.gold; ctx.fill();
+  starPath(960, 300, 58 * s, -(1 - s) * Math.PI - (Math.PI / 4) * s2 - t * .05); ctx.fillStyle = C.ink; ctx.fill();
+  rv(t, 'F E S T I V A L', 960, 560, { size: 48, weight: 800, track: 6, color: C.paper, align: 'center' }, .5);
+  const word = 'Muhibbin', w = tw(word, 700, 240, 'Corm'); let x = 960 - w / 2;
+  [...word].forEach((ch, i) => {
+    const q = S(t, .75 + i * .07, .5, 18);
+    text(ch, x, 790 + (1 - q) * 140, { size: 240, weight: 700, fam: 'Corm', color: C.paper, alpha: cl(q * 1.4) });
+    x += tw(ch, 700, 240, 'Corm');
+  });
+  const ln = eo5(P(t, 1.6, 2.2)); ctx.fillStyle = C.gold; ctx.fillRect(960 - 300 * ln, 840, 600 * ln, 4);
+  rv(t, 'Memakmurkan masjid baharu dengan ilmu.', 960, 910, { size: 40, weight: 500, color: C.creamM, align: 'center' }, 1.8);
+  rv(t, '4–6 FEB 2027  ·  MASJID KOTASAS, KUANTAN', 960, 985, { size: 30, weight: 800, track: 8, color: C.gold, align: 'center' }, 2.2);
+  rv(t, 'GALERI ILMU  ·  IHYA’ TURATH', 960, 1050, { size: 20, weight: 800, track: 10, color: C.creamM, align: 'center' }, 3);
+}
+
+/* ---------- master timeline (beats) ---------- */
+const SCENES = [
+  [0, 16, sOpen], [16, 8, sMosque], [24, 12, sReasons], [36, 4, sQuote], [40, 12, sObj], [52, 12, sDate],
+  [64, 48, sProg], [112, 8, sOdo], [120, 12, sImpact], [132, 8, sAfter], [140, 10, sAyat], [150, 14, sLock]
+];
+const BEATS = 164, DUR = BEATS * B;
+function seek(t) {
+  t = cl(t, 0, DUR - 1e-6); const b = t / B;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.letterSpacing = '0px';
+  for (const [s, len, fn] of SCENES) if (b >= s && b < s + len) { fn(t - bt(s), b - s); break; }
+}
+
+window.DUR = DUR; window.FPS = FPS; window.B = B; window.seek = seek; window.SCENES = SCENES;
+window.ready = (async () => {
+  await Promise.all(['900 100px Tight', '800 100px Tight', '700 100px Tight', '600 40px Tight', '500 40px Tight', '700 100px Corm'].map(f => document.fonts.load(f)));
+  await document.fonts.ready; wordLayout(); return true;
+})();
+const params = new URLSearchParams(location.search);
+window.ready.then(() => {
+  if (params.has('render')) { document.getElementById('hud').remove(); seek(+params.get('t') || 0); return; }
+  const audio = new Audio('audio/beat.wav'); let paused = true, at = 0, t0 = 0;
+  const frame = now => { if (!paused) { at = (now - t0) / 1000; if (at >= DUR) { at = 0; t0 = now; audio.currentTime = 0; } } seek(at); requestAnimationFrame(frame); };
+  const sync = () => { t0 = performance.now() - at * 1000; audio.currentTime = at; };
+  addEventListener('click', () => { paused = !paused; if (paused) audio.pause(); else { sync(); audio.play().catch(() => {}); } });
+  addEventListener('keydown', e => { if (e.key === 'ArrowRight') at = Math.min(DUR - .1, at + 4); if (e.key === 'ArrowLeft') at = Math.max(0, at - 4); sync(); });
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
