@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<title>Festival Muhibbin — Motion</title>
+<style>
+@font-face{font-family:Corm;src:url(fonts/cormorant.woff2) format('woff2');font-weight:300 700;font-display:block}
+@font-face{font-family:Tight;src:url(fonts/intertight.woff2) format('woff2');font-weight:100 900;font-display:block}
+html,body{margin:0;height:100%;background:#0b0b0b;overflow:hidden}
+canvas{display:block;position:absolute;inset:0;margin:auto;max-width:100vw;max-height:100vh;width:auto;height:auto;aspect-ratio:16/9}
+#hud{position:fixed;left:12px;bottom:10px;font:12px system-ui;color:#888}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<div id="hud"></div>
+<script>
+/* ============================================================
+   Festival Muhibbin — 2D motion film, 1920x1080 @ 60fps
+   Every pixel is a pure function of time: seek(t).
+   100 BPM -> 1 beat = 0.6 s, 128 beats = 76.8 s, loops cleanly.
+   ============================================================ */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 1920, H = 1080, BPM = 100, B = 60 / BPM, BEATS = 128, DUR = BEATS * B, FPS = 60;
+const COL = {
+  paper: '#F4EFE4', ink: '#0F241D', gold: '#D4A93C', line: '#D3C9B4',
+  muted: '#6E6A5C', dgold: '#8C6D1F', cream: '#F4EFE4', creamM: 'rgba(244,239,228,0.66)'
+};
+
+/* ---------- maths ---------- */
+const bt = b => b * B;
+const cl = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const lerp = (a, b, p) => a + (b - a) * p;
+const P = (t, b0, b1) => cl((t - bt(b0)) / (bt(b1) - bt(b0)));
+const eo = x => 1 - Math.pow(1 - x, 3), ei = x => x * x * x;
+const eio = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+/* closed-form damped spring step response: 0 -> 1 */
+function spring(tau, z = 0.5, w = 18) {
+  if (tau <= 0) return 0;
+  const wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * tau) * (Math.cos(wd * tau) + (z * w / wd) * Math.sin(wd * tau));
+}
+const S = (t, b0, z = .5, w = 18) => spring(t - bt(b0), z, w);
+/* landing squash, closed form */
+function squash(t, b0) {
+  const dt = t - bt(b0);
+  if (dt < 0 || dt > .7) return [1, 1];
+  const k = Math.exp(-dt * 9) * Math.cos(dt * 30);
+  return [1 + .28 * k, 1 - .28 * k];
+}
+function hop(t, b0, b1, a, z, h) {
+  const q = P(t, b0, b1), e = eio(q);
+  return { x: lerp(a.x, z.x, e), y: lerp(a.y, z.y, e) - h * 4 * q * (1 - q), q };
+}
+
+/* ---------- drawing helpers ---------- */
+function font(w, s, fam) { ctx.font = `${w} ${s}px ${fam}`; }
+function text(str, x, y, o = {}) {
+  ctx.save();
+  ctx.globalAlpha *= (o.alpha ?? 1);
+  font(o.weight ?? 500, o.size ?? 40, o.fam ?? 'Tight');
+  ctx.fillStyle = o.color ?? COL.ink;
+  ctx.textAlign = o.align ?? 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.letterSpacing = (o.track ?? 0) + 'px';
+  let xx = x;
+  if (o.track && (o.align === 'center')) xx += o.track / 2;
+  ctx.fillText(str, xx, y);
+  ctx.restore();
+}
+/* masked line reveal: separate in / out timing */
+function reveal(str, x, y, o, pin, pout) {
+  if (pin <= 0 || pout >= 1) return;
+  const s = o.size ?? 40;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, y - s * 1.15, W, s * 1.5); ctx.clip();
+  const dy = (1 - eo(pin)) * s * 1.25 - eio(pout) * s * 1.25;
+  text(str, x, y + dy, { ...o, alpha: (o.alpha ?? 1) * (1 - pout) });
+  ctx.restore();
+}
+/* convenience: reveal at beat bi, hide at beat bo */
+function rv(t, str, x, y, o, bi, bo, din = .8, dout = .5) {
+  reveal(str, x, y, o, P(t, bi, bi + din), bo == null ? 0 : P(t, bo, bo + dout));
+}
+function glyph(ch, x, y, size, weight, fam, color, rot = 0, alpha = 1) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.translate(x, y); ctx.rotate(rot);
+  font(weight, size, fam); ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(ch, 0, 0); ctx.restore();
+}
+function disc(x, y, r, c, sx = 1, sy = 1) {
+  if (r <= 0) return;
+  ctx.save(); ctx.translate(x, y); ctx.scale(sx, sy);
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill(); ctx.restore();
+}
+function cursor(x, y, s = 1, a = 1) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(2 * s, 2 * s);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 25); ctx.lineTo(6.2, 19.4); ctx.lineTo(10.6, 29.2);
+  ctx.lineTo(14.6, 27.4); ctx.lineTo(10.3, 17.8); ctx.lineTo(18.4, 17.8); ctx.closePath();
+  ctx.lineJoin = 'round'; ctx.lineWidth = 2.4; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.fillStyle = COL.ink; ctx.fill(); ctx.restore();
+}
+
+/* ---------- layout (computed once fonts are ready) ---------- */
+const L = {};
+function tittleMetrics(size, weight) {
+  font(weight, size, 'Corm');
+  const a = ctx.measureText('i'), b = ctx.measureText('ı');
+  const dh = a.actualBoundingBoxAscent - b.actualBoundingBoxAscent;
+  const r = dh * .40;
+  return { dx: (a.actualBoundingBoxRight - a.actualBoundingBoxLeft) / 2, dy: -(a.actualBoundingBoxAscent - r * 1.02), r: r * 1.12 };
+}
+function prefixPositions(str, x0) {
+  return [...str].map((c, i) => x0 + ctx.measureText([...str].slice(0, i).join('')).width);
+}
+function layout() {
+  // opening row: label + toggle
+  L.label = 'Festival Muhibbin';
+  font(600, 76, 'Corm'); L.lw = ctx.measureText(L.label).width;
+  L.lx0 = 960 - (L.lw + 48 + 128) / 2; L.ly = 566;
+  L.lpos = prefixPositions(L.label, L.lx0);
+  L.tx = L.lx0 + L.lw + 48; L.ty = 540; L.kOff = L.tx + 32; L.kOn = L.tx + 96;
+  // hero word
+  L.hero = 'Muhıbbin';
+  font(700, 300, 'Corm'); L.hw = ctx.measureText(L.hero).width;
+  L.hx0 = 960 - L.hw / 2; L.hy = 640;
+  L.hpos = prefixPositions(L.hero, L.hx0);
+  L.tm300 = tittleMetrics(300, 700);
+  // end title
+  L.title = 'Festival Muhıbbin';
+  font(700, 180, 'Corm'); L.tw = ctx.measureText(L.title).width;
+  L.tx0 = 960 - L.tw / 2; L.tyb = 545;
+  L.tpos = prefixPositions(L.title, L.tx0);
+  L.tm180 = tittleMetrics(180, 700);
+  // orbit words
+  L.orbit = ['TURATH', 'JAWI', 'KITAB', 'ASUH', 'DAURAH', 'FARDHU AIN', 'KELUARGA', 'ILMU'];
+  font(800, 34, 'Tight'); ctx.letterSpacing = '0px';
+  const R = 320, track = 7, letters = [];
+  const widths = L.orbit.map(w => [...w].reduce((s, c) => s + ctx.measureText(c).width + track, 0) - track);
+  const gap = (Math.PI * 2 - widths.reduce((s, w) => s + w / R, 0)) / L.orbit.length;
+  let a = -Math.PI / 2 - widths[0] / R / 2, n = 0;
+  L.orbit.forEach((w, k) => {
+    for (const c of w) {
+      const cw = ctx.measureText(c).width;
+      letters.push({ c, k, n: n++, a: a + (cw / 2) / R });
+      a += (cw + track) / R;
+    }
+    a += gap - track / R;
+  });
+  L.orbitLetters = letters; L.R = R;
+  L.C5 = { x: 1340, y: 540 };
+}
+
+/* ---------- shared positions (used by both letters and the dot) ---------- */
+function heroLetter(t, j) {            // letter j of "Muhibbin": label -> hero -> exit
+  const i = j + 9, st = 4.4 + j * .1;
+  const p = S(t, st, .55, 13);
+  let x = lerp(L.lpos[i], L.hpos[j], p), y = lerp(L.ly, L.hy, p), size = lerp(76, 300, p);
+  const rot = .22 * Math.sin(Math.PI * cl(P(t, st, st + 1.4))) * (j % 2 ? 1 : -1);
+  const q = P(t, 12.6 + j * .06, 13.4 + j * .06);
+  y -= eo(q) * 150;
+  return { x, y, size, rot, alpha: 1 - q, p };
+}
+function heroTittle(t) {
+  const h = heroLetter(t, 3), k = h.size / 300, m = L.tm300;
+  return { x: h.x + m.dx * k, y: h.y + m.dy * k, r: m.r * k };
+}
+function titleLetter(t, i) {
+  const st = 107.4 + i * .04, q = eo(P(t, st, st + 1));
+  const o = P(t, 118.3 + i * .03, 119.1 + i * .03);
+  return { x: L.tpos[i], y: L.tyb + (1 - q) * 90 - eo(o) * 110, alpha: q * (1 - o) };
+}
+function titleTittle(t) {
+  const l = titleLetter(t, 12), m = L.tm180;
+  return { x: l.x + m.dx, y: l.y + m.dy, r: m.r };
+}
+const WORDS = [{ s: 'Allah & Rasul', x: 440 }, { s: 'Ilmu', x: 960 }, { s: 'Rumah Allah', x: 1480 }];
+const WY = 640, WDOT = 536;
+const graph = {
+  ox: 360, oy: 880, span: 3.0, wpx: 1200, hpx: 340, z: .35, w: 5.59,
+  x(tau) { return this.ox + tau / this.span * this.wpx; },
+  y(v) { return this.oy - v * this.hpx; },
+  v(tau) { return spring(tau, this.z, this.w); }
+};
+const lineY = t => lerp(640, 880, eio(P(t, 34, 36)));
+/* halftone driver position (scene 7) */
+const HT = [[92, 1400, 540], [95, 1470, 390], [98, 1350, 710], [101, 1450, 520], [104, 960, 540]];
+function htPos(t) {
+  let x = 960, y = 540, px = 960, py = 540;
+  for (const [b, nx, ny] of HT) { const s = S(t, b, .5, 12); x += (nx - px) * s; y += (ny - py) * s; px = nx; py = ny; }
+  return { x, y };
+}
+const RET = { x: 520, y: 760 };       // where the return trip turns to paper
+function retSpring(t) {                // spring ghost on the way home
+  const tau = cl(t - bt(122), 0, 1.5);
+  return { x: lerp(RET.x, L.kOff, tau / 1.5), y: RET.y - (RET.y - L.ty) * spring(tau, .45, 9), tau };
+}
+
+/* ---------- the dot: one object through the whole film ---------- */
+function dotAt(t, b) {
+  const d = { x: 0, y: 0, r: 18, sx: 1, sy: 1, show: true };
+  const set = (o, r) => { d.x = o.x; d.y = o.y; if (r != null) d.r = r; };
+  const ks = S(t, 2, .45, 22);
+  if (b < 5) { set({ x: lerp(L.kOff, L.kOn, ks), y: L.ty }, 24); return d; }
+  if (b < 6.6) { const T = heroTittle(t), q = P(t, 5, 6.6), e = eio(q);
+    set({ x: lerp(L.kOn, T.x, e), y: lerp(L.ty, T.y, e) - 300 * 4 * q * (1 - q) }, lerp(24, T.r, e)); return d; }
+  if (b < 12.3) { const T = heroTittle(t); set(T, T.r); [d.sx, d.sy] = squash(t, 6.6); return d; }
+  const T = heroTittle(bt(12.3));
+  const W0 = { x: WORDS[0].x, y: WDOT }, W1 = { x: WORDS[1].x, y: WDOT }, W2 = { x: WORDS[2].x, y: WDOT };
+  if (b < 14) { set(hop(t, 12.3, 14, T, W0, 220), lerp(T.r, 18, P(t, 12.3, 14))); [d.sx, d.sy] = squash(t, 14); return d; }
+  if (b < 16) { set(hop(t, 15, 16, W0, W1, 170)); [d.sx, d.sy] = squash(t, 16); return d; }
+  if (b < 18) { set(hop(t, 17, 18, W1, W2, 170)); [d.sx, d.sy] = squash(t, 18); return d; }
+  const A = { x: 360, y: 640 };
+  if (b < 24) { set(hop(t, 21.5, 23, W2, A, 160)); [d.sx, d.sy] = squash(t, 23); return d; }
+  if (b < 34) { set({ x: lerp(360, 1560, eio(P(t, 24, 26))), y: 640 }); [d.sx, d.sy] = squash(t, 26); return d; }
+  if (b < 36) { set({ x: lerp(1560, 360, eio(P(t, 34, 36))), y: lineY(t) }); return d; }
+  const G = graph, oy = G.oy;
+  if (b < 39.2) {
+    const xs = [360, 560, 960, 1360];
+    for (let k = 0; k < 3; k++) {
+      if (b < 37 + k + (k < 2 ? .2 : .2)) { set(hop(t, 36.2 + k, 37 + k, { x: xs[k], y: oy }, { x: xs[k + 1], y: oy }, 110)); [d.sx, d.sy] = squash(t, 37 + k); return d; }
+    }
+    set({ x: 1360, y: oy }); return d;
+  }
+  if (b < 40) { set({ x: lerp(1360, 360, eio(P(t, 39.2, 40))), y: oy }); return d; }
+  if (b < 48) { const tau = cl(t - bt(40), 0, G.span); set({ x: G.x(tau), y: G.y(G.v(tau)) }); return d; }
+  const E = { x: G.x(G.span), y: G.y(G.v(G.span)) };
+  if (b < 48.6) { const q = ei(P(t, 48, 48.6)); set({ x: lerp(E.x, L.C5.x, q), y: lerp(E.y, L.C5.y, q) }); return d; }
+  if (b < 71.6) { d.show = false; return d; }
+  if (b < 75.4) { set(L.C5, 18 * eo(P(t, 71.6, 72.4))); return d; }
+  if (b < 92) { set({ x: lerp(L.C5.x, 960, eio(P(t, 75.4, 76.4))), y: 540 }); return d; }
+  if (b < 107.6) { set(htPos(t)); return d; }
+  if (b < 109) { const TT = titleTittle(t), q = P(t, 107.6, 109), e = eio(q);
+    set({ x: lerp(960, TT.x, e), y: lerp(540, TT.y, e) - 240 * 4 * q * (1 - q) }, lerp(18, TT.r, e)); return d; }
+  if (b < 119) { const TT = titleTittle(t); set(TT, TT.r); [d.sx, d.sy] = squash(t, 109); return d; }
+  const TT = titleTittle(bt(119));
+  if (b < 121) { const q = P(t, 119, 121), e = eio(q);
+    set({ x: lerp(TT.x, RET.x, e) + Math.sin(q * Math.PI) * 260, y: lerp(TT.y, RET.y, e) }, lerp(TT.r, 18, e)); return d; }
+  if (b < 122) { set(RET, 18); return d; }
+  if (b < 124.5) { const s = retSpring(t); set(s, lerp(18, 24, eio(s.tau / 1.5))); return d; }
+  set({ x: L.kOff, y: L.ty }, 24); [d.sx, d.sy] = squash(t, 124.5); return d;
+}
+
+/* ============================================================
+   seek(t): draws the frame for time t (seconds)
+   ============================================================ */
+function seek(t) {
+  t = ((t % DUR) + DUR) % DUR;
+  const b = t / B;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+
+  /* ---- base ---- */
+  let base = COL.paper;
+  if (b >= 51.5 && b < 72.5) base = COL.gold;
+  else if (b >= 72.5 && b < 122.4) base = COL.ink;
+  ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
+
+  const dot = dotAt(t, b);
+
+  if (b < 14) scene1(t, b, dot);
+  if (b >= 12 && b < 23) scene2(t, b);
+  if (b >= 21.5 && b < 36.5) scene3(t, b);
+  if (b >= 35.5 && b < 49) scene4(t, b);
+  if (b >= 48.5 && b < 76.5) scene5(t, b);
+  if (b >= 75.5 && b < 92) scene6(t, b);
+  if (b >= 88.5 && b < 107.6) scene7(t, b, dot);
+  if (b >= 107 && b < 120) scene8(t, b);
+  if (b >= 118.9) scene9(t, b, dot);
+
+  if (dot.show) disc(dot.x, dot.y, dot.r, COL.gold, dot.sx, dot.sy);
+  drawCursor(t, b);
+}
+
+/* ---------- Scene 1 · toggle -> "Muhibbin" ---------- */
+function scene1(t, b, dot) {
+  const ks = S(t, 2, .45, 22);
+  const fade = eio(P(t, 4.6, 5.6));
+  if (b < 6) {
+    ctx.save(); ctx.globalAlpha = 1 - fade;
+    const sc = lerp(1, .82, fade);
+    ctx.translate(L.tx + 64, L.ty); ctx.scale(sc, sc);
+    ctx.beginPath(); ctx.roundRect(-64, -32, 128, 64, 32);
+    ctx.fillStyle = COL.ink; ctx.globalAlpha = (1 - fade) * cl(ks); ctx.fill();
+    ctx.globalAlpha = 1 - fade; ctx.lineWidth = 4; ctx.strokeStyle = COL.ink; ctx.stroke();
+    ctx.restore();
+  }
+  const chars = [...L.label];
+  chars.forEach((ch, i) => {
+    if (i < 9) {
+      if (ch === ' ') return;
+      const s0 = 3.4 + i * .07, q = P(t, s0, s0 + 1.3);
+      if (q >= 1) return;
+      glyph(ch, L.lpos[i] + q * q * (-30 + i * 6), L.ly + ei(q) * 560, 76, 600, 'Corm', COL.ink, ei(q) * (i % 2 ? .9 : -.7), 1 - ei(q));
+    } else {
+      const j = i - 9, h = heroLetter(t, j);
+      const c = (j === 3 && b >= 4.4) ? 'ı' : ch;
+      glyph(c, h.x, h.y, h.size, Math.round(lerp(600, 700, cl(h.p))), 'Corm', COL.ink, h.rot, h.alpha);
+    }
+  });
+  rv(t, 'SEMPENA PEMBUKAAN MASJID KOTASAS, KUANTAN', 960, 360, { size: 24, weight: 700, track: 8, color: COL.dgold, align: 'center' }, 8.6, 11.9);
+  rv(t, 'mereka yang mencintai.', 960, 800, { size: 46, weight: 500, color: COL.muted, align: 'center' }, 8, 11.7);
+}
+
+/* ---------- Scene 2 · Mencintai: Allah & Rasul, Ilmu, Rumah Allah ---------- */
+function scene2(t, b) {
+  rv(t, 'MENCINTAI', 960, 400, { size: 26, weight: 700, track: 12, color: COL.dgold, align: 'center' }, 13, 21);
+  WORDS.forEach((w, k) => {
+    const land = 14 + k * 2, sp = S(t, land, .5, 20);
+    if (sp <= 0) return;
+    const o = P(t, 21 + k * .12, 21.8 + k * .12);
+    if (o >= 1) return;
+    ctx.save(); ctx.translate(w.x, WY - eo(o) * 120); const s = lerp(.45, 1, sp); ctx.scale(s, s);
+    text(w.s, 0, 0, { size: 100, weight: 600, fam: 'Corm', align: 'center', alpha: cl(sp * 2) * (1 - o) });
+    ctx.restore();
+  });
+  rv(t, 'ILMU  ·  WARISAN  ·  KELUARGA', 960, 800, { size: 28, weight: 700, track: 8, align: 'center' }, 19, 21.2);
+}
+
+/* ---------- Scene 3 · Lokasi ---------- */
+function scene3(t, b) {
+  const y = lineY(t);
+  const draw = eio(P(t, 22, 24));
+  // base line
+  if (b < 36.5) {
+    ctx.lineCap = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = COL.line;
+    ctx.beginPath(); ctx.moveTo(360, y); ctx.lineTo(lerp(360, 1560, draw), y); ctx.stroke();
+    // travelled part
+    const tr = eio(P(t, 24, 26)), fadeTr = 1 - P(t, 33, 34);
+    if (tr > 0 && fadeTr > 0) {
+      ctx.save(); ctx.globalAlpha = fadeTr; ctx.lineWidth = 6; ctx.strokeStyle = COL.ink;
+      ctx.beginPath(); ctx.moveTo(360, y); ctx.lineTo(lerp(360, 1560, tr), y); ctx.stroke(); ctx.restore();
+    }
+    // end ticks
+    const tk = 1 - P(t, 33.5, 34);
+    ctx.save(); ctx.globalAlpha = tk; ctx.lineWidth = 4; ctx.strokeStyle = COL.ink;
+    [[360, 22.2], [1560, 23.8]].forEach(([x, bb]) => { const h = 16 * S(t, bb, .5, 20); ctx.beginPath(); ctx.moveTo(x, y - h); ctx.lineTo(x, y + h); ctx.stroke(); });
+    ctx.restore();
+  }
+  rv(t, 'Kuantan', 360, y + 66, { size: 30, weight: 600, color: COL.muted, align: 'center' }, 23, 33.4);
+  rv(t, 'KotaSAS', 1560, y + 66, { size: 30, weight: 700, color: COL.ink, align: 'center' }, 26, 33.4);
+  const km = Math.round(10 * eio(P(t, 24, 26)));
+  rv(t, km + ' km', 960, y - 40, { size: 64, weight: 700, fam: 'Corm', align: 'center' }, 24, 33.2, .5);
+
+  rv(t, 'LOKASI  ·  KOTASAS, KUANTAN', 200, 220, { size: 24, weight: 700, track: 8, color: COL.dgold }, 24.4, 33);
+  rv(t, 'Masjid baharu.', 200, 350, { size: 124, weight: 700, fam: 'Corm' }, 26, 33.1);
+  rv(t, '10 km di barat laut pusat bandar Kuantan.', 200, 428, { size: 38, weight: 500, color: COL.muted }, 26.5, 33.2);
+  const facts = [['Pusat pentadbiran', 'baharu negeri Pahang'], ['Stesen utama ECRL', 'Laluan Rel Pantai Timur'], ['Rumah ilmu', 'sejak minggu pertama dibuka']];
+  facts.forEach(([a, s], k) => {
+    const x = 200 + k * 560, bi = 28 + k;
+    rv(t, a, x, 838, { size: 56, weight: 700, fam: 'Corm' }, bi, 33.3 + k * .08);
+    rv(t, s, x, 884, { size: 28, weight: 500, color: COL.muted }, bi + .15, 33.4 + k * .08);
+  });
+}
+
+/* ---------- Scene 4 · 3 hari + spring graph ---------- */
+function scene4(t, b) {
+  const G = graph;
+  const out = P(t, 47.4, 48.6);
+  // x axis (continuation of the location line)
+  if (b >= 36) {
+    ctx.save(); ctx.lineCap = 'round'; ctx.globalAlpha = 1 - out; ctx.lineWidth = 4; ctx.strokeStyle = COL.line;
+    ctx.beginPath(); ctx.moveTo(lerp(360, 1560, eio(out)), G.oy); ctx.lineTo(1560, G.oy); ctx.stroke(); ctx.restore();
+  }
+  rv(t, '3 hari', 200, 300, { size: 170, weight: 700, fam: 'Corm' }, 36, 39.2);
+  rv(t, 'Khamis malam hingga Sabtu  ·  4–6 Feb 2027', 200, 376, { size: 38, weight: 500, color: COL.muted }, 36.5, 39.3);
+  const days = [['Khamis malam', '4 Feb'], ['Jumaat', '5 Feb'], ['Sabtu', '6 Feb']];
+  days.forEach(([d, dt], k) => {
+    const x = [560, 960, 1360][k], land = 37 + k;
+    const s = S(t, land, .5, 20), o = P(t, 39.3, 39.9);
+    if (s <= 0 || o >= 1) return;
+    ctx.save(); ctx.globalAlpha = 1 - o; ctx.lineWidth = 4; ctx.strokeStyle = COL.ink; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, G.oy - 14 * s); ctx.lineTo(x, G.oy + 14 * s); ctx.stroke(); ctx.restore();
+    rv(t, d, x, G.oy + 64, { size: 32, weight: 700, align: 'center' }, land, 39.3, .5);
+    rv(t, dt, x, G.oy + 104, { size: 26, weight: 500, color: COL.muted, align: 'center' }, land + .1, 39.35, .5);
+  });
+  // y axis
+  const ya = eio(P(t, 39.4, 40.2)) * (1 - eio(out));
+  if (ya > 0) {
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = COL.line;
+    ctx.beginPath(); ctx.moveTo(G.ox, G.oy); ctx.lineTo(G.ox, G.oy - 470 * ya); ctx.stroke(); ctx.restore();
+  }
+  // target line (dashed)
+  const tl = eio(P(t, 40, 41)), tlo = P(t, 48, 48.6);
+  if (tl > 0 && tlo < 1) {
+    ctx.save(); ctx.globalAlpha = 1 - tlo; ctx.setLineDash([10, 12]); ctx.lineWidth = 3; ctx.strokeStyle = COL.dgold;
+    const x1 = lerp(G.ox, G.x(G.span), tl);
+    ctx.beginPath(); ctx.moveTo(lerp(G.ox, L.C5.x, ei(tlo)), G.y(1)); ctx.lineTo(x1, G.y(1)); ctx.stroke(); ctx.restore();
+  }
+  // spring curve — same function that moves the dot
+  const tau = cl(t - bt(40), 0, G.span);
+  if (b >= 40 && out < 1) {
+    ctx.save(); ctx.globalAlpha = 1 - out; ctx.lineWidth = 6; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.strokeStyle = COL.ink;
+    ctx.beginPath(); ctx.moveTo(G.x(0), G.y(0));
+    for (let s = 0; s <= tau; s += 1 / 240) ctx.lineTo(G.x(s), G.y(G.v(s)));
+    ctx.lineTo(G.x(tau), G.y(G.v(tau)));
+    ctx.stroke(); ctx.restore();
+  }
+  rv(t, 'SASARAN PENGUNJUNG', 200, 230, { size: 24, weight: 700, track: 8, color: COL.dgold }, 39.6, 47.2);
+  const n = Math.round(10000 * eo(P(t, 40, 41)));
+  rv(t, n.toLocaleString('en-US'), 1520, 488, { size: 150, weight: 700, fam: 'Corm', align: 'right' }, 40, 47.2, .5);
+  rv(t, 'pengunjung sepanjang 3 hari', 1520, 616, { size: 36, weight: 500, color: COL.muted, align: 'right' }, 41.4, 47.3);
+}
+
+/* ---------- Scene 5 · one shape, four programmes ---------- */
+const PROG = [
+  { n: '01', t: ['Pameran Khazanah', 'Turath & Jawi'], d: ['Manuskrip, kitab lama dan perjalanan', 'tulisan Jawi dalam satu galeri.'], m: '8,000 PENGUNJUNG  ·  6 LAWATAN SEKOLAH', bi: 52.5, bo: 57.4 },
+  { n: '02', t: ['Pameran Buku', 'Islam & Turath'], d: ['Kitab turath terjemahan dan bacaan', 'keluarga, dengan harga mesra.'], m: '500 BAUCAR ILMU  ·  4 SESI BUAL PENULIS', bi: 58.3, bo: 63.4 },
+  { n: '03', t: ['Program Kanak-kanak', 'bersama ASUH'], d: ['Kem Solat Cilik, pertandingan mewarna', '“Masjidku” dan Zon Cerita.'], m: '200 PESERTA KEM  ·  500 PESERTA MEWARNA', bi: 64.3, bo: 69.6 },
+  { n: '04', t: ['Daurah Kitab', 'Nur al-Fahmi'], d: ['Asas Fardhu Ain: tauhid, feqah dan', 'tasawuf, bersama penulis kitab.'], m: '2 HARI  ·  3 SESI  ·  300 PESERTA', bi: 72.6, bo: 75.4 }
+];
+function shapeState(t, b) {
+  // one dark shape: square -> rotated square -> pill -> circle -> fills frame
+  let size = 340 * S(t, 52, .5, 16) + 40 * S(t, 58, .5, 14);
+  let rot = (Math.PI / 4) * S(t, 54, .45, 14) + (Math.PI / 4) * S(t, 58, .45, 14) + (Math.PI / 2) * S(t, 64, .5, 12);
+  const m = S(t, 64, .55, 12), c = S(t, 70, .6, 14);
+  let w = lerp(size, 600, m), h = lerp(size, 260, m), rad = lerp(size * .18, 130, m);
+  w = lerp(w, 260, c); h = lerp(h, 260, c); rad = lerp(rad, 130, c);
+  const R = lerp(0, 1700, ei(P(t, 71, 72.5)));
+  if (R > 0) { w = Math.max(w, R * 2); h = Math.max(h, R * 2); rad = Math.min(w, h) / 2; }
+  return { w, h, rad, rot };
+}
+function shapePath(s) {
+  ctx.beginPath(); ctx.roundRect(-s.w / 2, -s.h / 2, s.w, s.h, Math.min(s.rad, s.w / 2, s.h / 2));
+}
+function scene5(t, b) {
+  const C = L.C5;
+  // gold circle grows from the dot and floods the frame
+  if (b >= 48.6 && b < 51.5) {
+    const r = b < 50 ? lerp(18, 230, S(t, 48.6, .5, 16)) : lerp(230, 1700, ei(P(t, 50, 51.5)));
+    disc(C.x, C.y, r, COL.gold);
+  }
+  // heading written on paper; stays readable as the gold floods in
+  if (b < 52.5) {
+    rv(t, 'Empat program,', 200, 480, { size: 110, weight: 700, fam: 'Corm' }, 48.8, 51.8);
+    rv(t, 'satu festival.', 200, 590, { size: 110, weight: 700, fam: 'Corm' }, 49.1, 51.9);
+  }
+  if (b >= 52 && b < 72.5) {
+    const s = shapeState(t, b);
+    ctx.save(); ctx.translate(C.x, C.y); ctx.rotate(s.rot); shapePath(s); ctx.fillStyle = COL.ink; ctx.fill(); ctx.restore();
+    // number inside the shape, clipped by it
+    if (b < 70.6) {
+      ctx.save(); ctx.translate(C.x, C.y); ctx.save(); ctx.rotate(s.rot); shapePath(s); ctx.restore(); ctx.clip();
+      [52.4, 58, 64, 99].forEach((bi, k) => {
+        if (k > 2) return;
+        const nxt = [58, 64, 70][k];
+        const pin = eo(P(t, bi, bi + .6)), pout = eio(P(t, nxt - .4, nxt));
+        if (pin <= 0 || pout >= 1) return;
+        text(PROG[k].n, 0, 52 + (1 - pin) * 150 - pout * 150, { size: 150, weight: 700, fam: 'Corm', color: COL.gold, align: 'center' });
+      });
+      ctx.restore();
+    }
+  }
+  // header
+  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 24, weight: 700, track: 8, color: COL.ink }, 52.2, 70.3);
+  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 24, weight: 700, track: 8, color: COL.gold }, 72.6, 75.4);
+  PROG.forEach((p, k) => {
+    const dark = k === 3;
+    const c1 = dark ? COL.cream : COL.ink, c2 = dark ? COL.creamM : 'rgba(15,36,29,.78)', c3 = dark ? COL.gold : COL.ink;
+    p.t.forEach((ln, i) => rv(t, ln, 200, 470 + i * 92, { size: 88, weight: 700, fam: 'Corm', color: c1 }, p.bi + i * .12, p.bo + i * .06));
+    p.d.forEach((ln, i) => rv(t, ln, 200, 676 + i * 46, { size: 32, weight: 500, color: c2 }, p.bi + .3 + i * .1, p.bo + .1 + i * .05));
+    rv(t, p.m, 200, 800, { size: 22, weight: 700, track: 5, color: c3 }, p.bi + .5, p.bo + .2);
+  });
+}
+
+/* ---------- Scene 6 · orbiting type ---------- */
+function scene6(t, b) {
+  const R = L.R, cx = 960, cy = 540;
+  const spin = .16 * (t - bt(76)) + (Math.PI / 8) * (S(t, 82, .5, 14) + S(t, 84, .5, 14) + S(t, 86, .5, 14));
+  font(800, 34, 'Tight'); ctx.letterSpacing = '0px';
+  for (const l of L.orbitLetters) {
+    const arr = S(t, 76.2 + l.k * .45, .55, 14);
+    if (arr <= 0) continue;
+    const q = P(t, 88 + l.n * .035, 89.6 + l.n * .035);
+    const r = R * arr + ei(q) * 1100;
+    const a = l.a + spin;
+    const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+    const la = cl(arr * 1.6) * (1 - cl(q * 2.6));
+    if (la > 0) {
+      ctx.save(); ctx.globalAlpha = la; ctx.translate(x, y); ctx.rotate(a + Math.PI / 2);
+      ctx.fillStyle = COL.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(l.c, 0, 0); ctx.restore();
+    }
+    const da = cl(q * 2.6) * (1 - cl((q - .55) * 2.4));
+    if (da > 0) disc(x, y, 4, COL.gold);
+  }
+}
+
+/* ---------- Scene 7 · halftone impact field ---------- */
+const IMP = [
+  ['300', 'peserta menamatkan daurah'], ['200', 'kanak-kanak di Kem Solat Cilik'],
+  ['500', 'Baucar Ilmu untuk pelajar & asnaf'], ['6', 'sekolah, kira-kira 600 pelajar']
+];
+function halftone(t, px, py, F, rmax, grow, wave, alpha = 1, sy = 1) {
+  ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = COL.gold;
+  ctx.translate(0, 540); ctx.scale(1, sy); ctx.translate(0, -540);
+  ctx.beginPath();
+  for (let gy = -14; gy <= 14; gy++) for (let gx = -24; gx <= 24; gx++) {
+    const x = 960 + gx * 40, y = 540 + gy * 40;
+    const d = Math.hypot(x - px, y - py);
+    let r = 1.8 + (rmax - 1.8) * Math.pow(cl(1 - d / F), 1.6);
+    r = lerp(r, 30, grow);
+    if (wave != null) { const dc = Math.hypot(x - 960, y - 540); r *= cl((wave - dc) / 160); }
+    if (r <= .2) continue;
+    ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+  ctx.fill(); ctx.restore();
+}
+function scene7(t, b, dot) {
+  const p = htPos(t);
+  const wave = b < 92 ? 1500 * eio(P(t, 89, 92)) : null;
+  const F = lerp(520, 3200, ei(P(t, 104, 106))), rmax = 15;
+  const grow = ei(P(t, 104.2, 106));
+  const flip = eio(P(t, 106, 107.4));
+  const sy = Math.cos(flip * Math.PI / 2);
+  if (sy > .002) halftone(t, p.x, p.y, F, rmax, grow, wave, 1, sy);
+  rv(t, 'SASARAN IMPAK', 200, 330, { size: 24, weight: 700, track: 8, color: COL.gold }, 92.2, 103.5);
+  IMP.forEach(([n, s], k) => {
+    const bi = 92 + k * 3, bo = bi + 2.55;
+    rv(t, n, 200, 610, { size: 240, weight: 700, fam: 'Corm', color: COL.cream }, bi, bo, .7, .45);
+    rv(t, s, 200, 690, { size: 42, weight: 500, color: COL.creamM }, bi + .2, bo + .05, .7, .4);
+  });
+}
+
+/* ---------- Scene 8 · end card ---------- */
+function scene8(t, b) {
+  rv(t, 'KERTAS CADANGAN PROGRAM', 960, 330, { size: 24, weight: 700, track: 10, color: COL.gold, align: 'center' }, 107.2, 118.1);
+  [...L.title].forEach((c, i) => {
+    const l = titleLetter(t, i);
+    glyph(c, l.x, l.y, 180, 700, 'Corm', COL.cream, 0, l.alpha);
+  });
+  rv(t, 'Memakmurkan masjid baharu dengan ilmu.', 960, 660, { size: 48, weight: 500, color: COL.cream, align: 'center' }, 109.2, 118);
+  rv(t, '4–6 Feb 2027  ·  Masjid KotaSAS, Kuantan', 960, 742, { size: 34, weight: 700, color: COL.gold, align: 'center' }, 109.8, 117.9);
+  rv(t, 'Galeri Ilmu  ·  Ihya’ Turath', 960, 960, { size: 26, weight: 600, color: COL.creamM, align: 'center' }, 110.4, 117.8);
+}
+
+/* ---------- Scene 9 · return to the toggle ---------- */
+function scene9(t, b, dot) {
+  // halftone trail around the travelling dot
+  if (b < 122.5) {
+    const a = P(t, 118.9, 119.6);
+    halftone(t, dot.x, dot.y, 300, 14, 0, null, a);
+  }
+  // paper floods out from the dot
+  if (b >= 121 && b < 122.4) disc(RET.x, RET.y, 2300 * ei(P(t, 121, 122.4)), COL.paper);
+  // spring ghost traced by the dot
+  if (b >= 122 && b < 125.2) {
+    const s = retSpring(t), a = 1 - P(t, 124.4, 125.2);
+    ctx.save(); ctx.globalAlpha = a; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.strokeStyle = COL.line;
+    ctx.beginPath(); ctx.moveTo(RET.x, RET.y);
+    for (let x = 0; x <= s.tau; x += 1 / 240) ctx.lineTo(lerp(RET.x, L.kOff, x / 1.5), RET.y - (RET.y - L.ty) * spring(x, .45, 9));
+    ctx.stroke(); ctx.restore();
+  }
+  // toggle and label reassemble
+  if (b >= 123.3) {
+    const s = S(t, 123.8, .5, 16);
+    ctx.save(); ctx.translate(L.tx + 64, L.ty); ctx.scale(lerp(.6, 1, s), lerp(.6, 1, s)); ctx.globalAlpha = cl(s * 1.5);
+    ctx.beginPath(); ctx.roundRect(-64, -32, 128, 64, 32); ctx.lineWidth = 4; ctx.strokeStyle = COL.ink; ctx.stroke(); ctx.restore();
+    [...L.label].forEach((c, i) => {
+      const q = eo(P(t, 123.4 + i * .05, 124.3 + i * .05));
+      glyph(c, L.lpos[i], L.ly + (1 - q) * 60, 76, 600, 'Corm', COL.ink, 0, q);
+    });
+  }
+}
+
+/* ---------- cursor ---------- */
+function drawCursor(t, b) {
+  const rest = { x: 1500, y: 880 }, tgt = { x: L.tx + 70, y: L.ty + 8 };
+  let x = rest.x, y = rest.y, s = 1, a = 1;
+  if (b < 2.6) { const e = eio(P(t, 0, 1.8)); x = lerp(rest.x, tgt.x, e); y = lerp(rest.y, tgt.y, e); s = 1 - .14 * Math.sin(Math.PI * P(t, 1.85, 2.3)); }
+  else if (b < 5) { const e = eio(P(t, 2.8, 4.4)); x = lerp(tgt.x, rest.x + 120, e); y = lerp(tgt.y, rest.y + 60, e); a = 1 - P(t, 3.6, 4.4); }
+  else if (b < 124.8) { a = 0; }
+  else { const e = eo(P(t, 124.8, 127.6)); x = lerp(2000, rest.x, e); y = lerp(1160, rest.y, e); }
+  cursor(x, y, s, a);
+}
+
+/* ---------- boot ---------- */
+window.DUR = DUR; window.FPS = FPS; window.B = B; window.seek = seek;
+window.ready = (async () => {
+  await Promise.all([document.fonts.load('700 100px Corm'), document.fonts.load('600 100px Corm'),
+    document.fonts.load('500 40px Tight'), document.fonts.load('700 40px Tight'), document.fonts.load('800 40px Tight')]);
+  await document.fonts.ready;
+  layout();
+  return true;
+})();
+const params = new URLSearchParams(location.search);
+window.ready.then(() => {
+  if (params.has('render')) { seek(+params.get('t') || 0); return; }
+  const audio = new Audio('audio/beat.wav'); let t0 = null, paused = true, at = 0;
+  const hud = document.getElementById('hud');
+  hud.textContent = 'klik untuk main / jeda  ·  ← → untuk lompat';
+  const frame = now => {
+    if (!paused) at = audio.currentTime || ((now - t0) / 1000);
+    seek(at); requestAnimationFrame(frame);
+  };
+  addEventListener('click', () => { paused = !paused; if (paused) audio.pause(); else { audio.currentTime = at; audio.play().catch(() => {}); t0 = performance.now() - at * 1000; } });
+  addEventListener('keydown', e => { if (e.key === 'ArrowRight') at = (at + B * 4) % DUR; if (e.key === 'ArrowLeft') at = (at - B * 4 + DUR) % DUR; audio.currentTime = at; t0 = performance.now() - at * 1000; });
+  audio.loop = true;
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
