@@ -299,13 +299,13 @@ function scene1(t, b, dot) {
       glyph(c, h.x, h.y, h.size, Math.round(lerp(600, 700, cl(h.p))), 'Corm', COL.ink, h.rot, h.alpha);
     }
   });
-  rv(t, 'SEMPENA PEMBUKAAN MASJID KOTASAS, KUANTAN', 960, 360, { size: 24, weight: 700, track: 8, color: COL.dgold, align: 'center' }, 8.6, 11.9);
+  rv(t, 'SEMPENA PEMBUKAAN MASJID KOTASAS, KUANTAN', 960, 360, { size: 30, weight: 700, track: 8, color: COL.dgold, align: 'center' }, 8.6, 11.9);
   rv(t, 'mereka yang mencintai.', 960, 800, { size: 46, weight: 500, color: COL.muted, align: 'center' }, 8, 11.7);
 }
 
 /* ---------- Scene 2 · Mencintai: Allah & Rasul, Ilmu, Rumah Allah ---------- */
 function scene2(t, b) {
-  rv(t, 'MENCINTAI', 960, 400, { size: 26, weight: 700, track: 12, color: COL.dgold, align: 'center' }, 13, 21);
+  rv(t, 'MENCINTAI', 960, 400, { size: 32, weight: 700, track: 12, color: COL.dgold, align: 'center' }, 13, 21);
   WORDS.forEach((w, k) => {
     const land = 14 + k * 2, sp = S(t, land, .5, 20);
     if (sp <= 0) return;
@@ -343,7 +343,7 @@ function scene3(t, b) {
   const km = Math.round(10 * eio(P(t, 24, 26)));
   rv(t, km + ' km', 960, y - 40, { size: 64, weight: 700, fam: 'Corm', align: 'center' }, 24, 33.2, .5);
 
-  rv(t, 'LOKASI  ·  KOTASAS, KUANTAN', 200, 220, { size: 24, weight: 700, track: 8, color: COL.dgold }, 24.4, 33);
+  rv(t, 'LOKASI  ·  KOTASAS, KUANTAN', 200, 220, { size: 30, weight: 700, track: 8, color: COL.dgold }, 24.4, 33);
   rv(t, 'Masjid baharu.', 200, 350, { size: 124, weight: 700, fam: 'Corm' }, 26, 33.1);
   rv(t, '10 km di barat laut pusat bandar Kuantan.', 200, 428, { size: 38, weight: 500, color: COL.muted }, 26.5, 33.2);
   const facts = [['Pusat pentadbiran', 'baharu negeri Pahang'], ['Stesen utama ECRL', 'Laluan Rel Pantai Timur'], ['Rumah ilmu', 'sejak minggu pertama dibuka']];
@@ -397,7 +397,7 @@ function scene4(t, b) {
     ctx.lineTo(G.x(tau), G.y(G.v(tau)));
     ctx.stroke(); ctx.restore();
   }
-  rv(t, 'SASARAN PENGUNJUNG', 200, 230, { size: 24, weight: 700, track: 8, color: COL.dgold }, 39.6, 47.2);
+  rv(t, 'SASARAN PENGUNJUNG', 200, 230, { size: 30, weight: 700, track: 8, color: COL.dgold }, 39.6, 47.2);
   const n = Math.round(10000 * eo(P(t, 40, 41)));
   rv(t, n.toLocaleString('en-US'), 1520, 488, { size: 150, weight: 700, fam: 'Corm', align: 'right' }, 40, 47.2, .5);
   rv(t, 'pengunjung sepanjang 3 hari', 1520, 616, { size: 36, weight: 500, color: COL.muted, align: 'right' }, 41.4, 47.3);
@@ -453,14 +453,14 @@ function scene5(t, b) {
     }
   }
   // header
-  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 24, weight: 700, track: 8, color: COL.ink }, 52.2, 70.3);
-  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 24, weight: 700, track: 8, color: COL.gold }, 72.6, 75.4);
+  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 30, weight: 700, track: 8, color: COL.ink }, 52.2, 70.3);
+  rv(t, 'EMPAT PROGRAM TERAS', 200, 330, { size: 30, weight: 700, track: 8, color: COL.gold }, 72.6, 75.4);
   PROG.forEach((p, k) => {
     const dark = k === 3;
     const c1 = dark ? COL.cream : COL.ink, c2 = dark ? COL.creamM : 'rgba(15,36,29,.78)', c3 = dark ? COL.gold : COL.ink;
     p.t.forEach((ln, i) => rv(t, ln, 200, 470 + i * 92, { size: 88, weight: 700, fam: 'Corm', color: c1 }, p.bi + i * .12, p.bo + i * .06));
     p.d.forEach((ln, i) => rv(t, ln, 200, 676 + i * 46, { size: 32, weight: 500, color: c2 }, p.bi + .3 + i * .1, p.bo + .1 + i * .05));
-    rv(t, p.m, 200, 800, { size: 22, weight: 700, track: 5, color: c3 }, p.bi + .5, p.bo + .2);
+    rv(t, p.m, 200, 800, { size: 27, weight: 700, track: 5, color: c3 }, p.bi + .5, p.bo + .2);
   });
 }
 
@@ -514,7 +514,7 @@ function scene7(t, b, dot) {
   const flip = eio(P(t, 106, 107.4));
   const sy = Math.cos(flip * Math.PI / 2);
   if (sy > .002) halftone(t, p.x, p.y, F, rmax, grow, wave, 1, sy);
-  rv(t, 'SASARAN IMPAK', 200, 330, { size: 24, weight: 700, track: 8, color: COL.gold }, 92.2, 103.5);
+  rv(t, 'SASARAN IMPAK', 200, 330, { size: 30, weight: 700, track: 8, color: COL.gold }, 92.2, 103.5);
   IMP.forEach(([n, s], k) => {
     const bi = 92 + k * 3, bo = bi + 2.55;
     rv(t, n, 200, 610, { size: 240, weight: 700, fam: 'Corm', color: COL.cream }, bi, bo, .7, .45);
@@ -524,7 +524,7 @@ function scene7(t, b, dot) {
 
 /* ---------- Scene 8 · end card ---------- */
 function scene8(t, b) {
-  rv(t, 'KERTAS CADANGAN PROGRAM', 960, 330, { size: 24, weight: 700, track: 10, color: COL.gold, align: 'center' }, 107.2, 118.1);
+  rv(t, 'KERTAS CADANGAN PROGRAM', 960, 330, { size: 30, weight: 700, track: 10, color: COL.gold, align: 'center' }, 107.2, 118.1);
   [...L.title].forEach((c, i) => {
     const l = titleLetter(t, i);
     glyph(c, l.x, l.y, 180, 700, 'Corm', COL.cream, 0, l.alpha);
