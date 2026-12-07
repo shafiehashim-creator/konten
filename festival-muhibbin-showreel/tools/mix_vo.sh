@@ -15,7 +15,7 @@ for i in "${!SCHED[@]}"; do
   labels+="[v$i]"
 done
 filt+="${labels}amix=inputs=${#SCHED[@]}:normalize=0,volume=1.6[vo];"
-filt+="[0:a]volume=0.55[bt];[vo]asplit[vo1][vo2];"
+filt+="[0:a]volume=0.55[bt];[vo]apad=whole_dur=82,asplit[vo1][vo2];"
 filt+="[bt][vo1]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=350[duck];"
 filt+="[duck][vo2]amix=inputs=2:normalize=0,loudnorm=I=-14:TP=-1.0:LRA=11,atrim=0:82[mix]"
 ffmpeg -y -v error -i audio/beat.wav "${inputs[@]}" -filter_complex "$filt" -map "[mix]" -ar 48000 audio/mix-vo.wav
